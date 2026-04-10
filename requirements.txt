@@ -1,0 +1,5 @@
+ultralytics==8.1.0        # YOLOv8
+opencv-python-headless    # Video and image processing (headless is best for Docker)
+numpy                     # Array manipulation
+scipy                     # Great for smoothing functions (e.g., Savitzky-Golay filter)
+pandas                    # Good for handling bounding box coordinate data over time
