@@ -10,8 +10,8 @@ import cv2
 import numpy as np
 from inference_sdk import InferenceHTTPClient
 import math
+from collections import deque
 
-# ── Config ────────────────────────────────────────────────────────────────────
 VIDEOS_DIR   = "videos"
 OUTPUT_DIR   = "videos_output"
 API_KEY      = "aSxe7QWWLrascC5kqox2"
@@ -19,10 +19,10 @@ MODEL_ID     = "basketball-players-fy4c2/25"
 TEMP_FRAME   = "_temp_frame.jpg"
 # Post-Processing Tracking parameters
 MAX_ASPECT_RATIO_DEV = 0.35   # Allows aspect ratios between 0.65 and 1.35
-MAX_PIXELS_PER_FRAME = 120    # Max Euclidean distance the ball can move in 1 frame
-MOMENTUM_WEIGHT      = 0.4    # How strongly to favor the ball's expected trajectory
+MAX_PIXELS_PER_FRAME = 80    # Max Euclidean distance the ball can move in 1 frame
+MOMENTUM_WEIGHT      = 0.8    # How strongly to favor the ball's expected trajectory
+VELOCITY_HISTORY_K = 4  # Track the average velocity over the last 4 successful frames
 
-# How often to run inference (1 = every frame, 2 = every other, 5 = every 5th, etc.)
 INFERENCE_EVERY_N_FRAMES = 1
 
 # Detection filtering
@@ -31,25 +31,24 @@ OUTLIER_MAX_JUMP  = 120
 ANCHOR_MEDIAN_WIN = 5
 TRACK_SMOOTH_PASS = 2
 MAX_STEP          = 42.0
-# ─────────────────────────────────────────────────────────────────────────────
 
 
 def detect_ball_positions(video_path, client, debug_output_path="videos_output/debug_raw_tracking.mp4"):
-    """Run Roboflow inference, apply filtering, and export a visual debugging video."""
     cap = cv2.VideoCapture(video_path)
     
-    # --- SETUP DEBUG VIDEO WRITER ---
     fps = cap.get(cv2.CAP_PROP_FPS)
     fw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     fh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     debug_writer = cv2.VideoWriter(debug_output_path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (fw, fh))
-    # --------------------------------
     
     frame_idx = 0
     results = {}
 
     last_frame_idx = -1
     last_x, last_y = None, None
+    
+    # K-Frame/average Velocity History Buffer
+    velocity_history = deque(maxlen=VELOCITY_HISTORY_K)
     vx, vy = 0.0, 0.0 
 
     while True:
@@ -64,11 +63,14 @@ def detect_ball_positions(video_path, client, debug_output_path="videos_output/d
             valid_preds = []
             for p in result["predictions"]:
                 if p["class"] == "Ball":
-                    # Draw ALL detected objects the model thinks are balls in RED
                     x, y, w, h = int(p["x"]), int(p["y"]), int(p["width"]), int(p["height"])
+                    conf_text = f"{p['confidence']:.2f}"
+
                     cv2.rectangle(frame, (x - w//2, y - h//2), (x + w//2, y + h//2), (0, 0, 255), 2)
-                    cv2.putText(frame, f"Conf: {p['confidence']:.2f}", (x - w//2, y - h//2 - 10), 
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 2)
+                    (text_width, text_height), baseline = cv2.getTextSize(conf_text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 2)
+                    text_x, text_y = x - w//2, y - h//2 - 10
+                    cv2.rectangle(frame, (text_x, text_y - text_height - 2), (text_x + text_width, text_y + baseline), (0, 0, 0), cv2.FILLED)
+                    cv2.putText(frame, conf_text, (text_x, text_y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 2)
 
                     if h > 0:
                         aspect_ratio = w / h
@@ -79,15 +81,16 @@ def detect_ball_positions(video_path, client, debug_output_path="videos_output/d
                 print(f"  frame {frame_idx}: no ball passed shape filter")
             else:
                 best_pred = None
+                best_score = float('-inf') 
 
                 if last_x is None:
+                    # For the very first frame, just take the highest confidence
                     best_pred = max(valid_preds, key=lambda p: p["confidence"])
+                    best_score = best_pred["confidence"]
                 else:
                     frames_elapsed = frame_idx - last_frame_idx
                     expected_x = last_x + (vx * frames_elapsed)
                     expected_y = last_y + (vy * frames_elapsed)
-
-                    best_score = float('-inf')
 
                     for p in valid_preds:
                         dist = math.hypot(p["x"] - last_x, p["y"] - last_y)
@@ -102,35 +105,42 @@ def detect_ball_positions(video_path, client, debug_output_path="videos_output/d
                             best_score = score
                             best_pred = p
 
+                # reject bad scores 
+                if best_score != float('-inf') and best_score < 0.20:
+                    best_pred = None
+
                 if best_pred:
-                    frames_elapsed = frame_idx - last_frame_idx if last_frame_idx != -1 else 1
-                    vx = (best_pred["x"] - last_x) / frames_elapsed if last_x is not None else 0
-                    vy = (best_pred["y"] - last_y) / frames_elapsed if last_y is not None else 0
+                    # Update K-Frame Velocity
+                    if last_x is not None:
+                        frames_elapsed = frame_idx - last_frame_idx
+                        current_vx = (best_pred["x"] - last_x) / frames_elapsed
+                        current_vy = (best_pred["y"] - last_y) / frames_elapsed
+                        
+                        velocity_history.append((current_vx, current_vy))
+                        
+                        # Calculate the average velocity over the history buffer
+                        vx = sum(v[0] for v in velocity_history) / len(velocity_history)
+                        vy = sum(v[1] for v in velocity_history) / len(velocity_history)
                     
                     last_x, last_y = best_pred["x"], best_pred["y"]
                     last_frame_idx = frame_idx
 
-                    # Draw the final TRACKED ball in thick GREEN
                     bx, by, bw, bh = int(best_pred["x"]), int(best_pred["y"]), int(best_pred["width"]), int(best_pred["height"])
                     cv2.rectangle(frame, (bx - bw//2, by - bh//2), (bx + bw//2, by + bh//2), (0, 255, 0), 4)
-                    cv2.putText(frame, "TRACKED", (bx - bw//2, by + bh//2 + 25), 
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+                    cv2.putText(frame, "TRACKED", (bx - bw//2, by + bh//2 + 25), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
 
                     results[frame_idx] = (best_pred["x"], best_pred["confidence"])
-                    print(f"  frame {frame_idx}: tracked x={best_pred['x']:.1f} conf={best_pred['confidence']:.3f}")
+                    print(f"  frame {frame_idx}: tracked x={best_pred['x']:.1f} conf={best_pred['confidence']:.3f} | vx={vx:.1f}")
                 else:
                     print(f"  frame {frame_idx}: detections rejected by distance/momentum constraints")
 
-        # Write the annotated frame to the debug video (even if no ball is detected, to keep playback smooth)
         debug_writer.write(frame)
         frame_idx += 1
 
     cap.release()
-    debug_writer.release() # Save the debug video
+    debug_writer.release()
     return results
 
-
-# ── Filtering & smoothing (from crop_916_from_ball.py) ───────────────────────
 
 def filter_low_confidence(detections, min_conf):
     return {f: x for f, (x, c) in detections.items() if c >= min_conf}
@@ -194,8 +204,6 @@ def limit_step_size(x, max_step):
     return out
 
 
-# ── Crop & write ─────────────────────────────────────────────────────────────
-
 def crop_and_write(video_path, output_path, x_all):
     cap = cv2.VideoCapture(video_path)
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -218,8 +226,6 @@ def crop_and_write(video_path, output_path, x_all):
     writer.release()
 
 
-# ── Main ─────────────────────────────────────────────────────────────────────
-
 def main():
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
@@ -238,10 +244,10 @@ def main():
 
         print(f"=== Processing: {filename} ===")
 
-        # Step 1: detect ball
+        # detect ball
         detections = detect_ball_positions(video_path, client)
 
-        # Step 2: filter + smooth
+        # filter + smooth
         cap = cv2.VideoCapture(video_path)
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         fw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
@@ -262,7 +268,7 @@ def main():
         x_all = limit_step_size(x_all, MAX_STEP)
         x_all = np.clip(x_all, cw / 2, fw - cw / 2)
 
-        # Step 3: crop and save
+        # crop and save
         crop_and_write(video_path, output_path, x_all)
         print(f"  Saved -> {output_path}\n")
 
