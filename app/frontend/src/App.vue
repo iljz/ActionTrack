@@ -1,7 +1,7 @@
 <template>
   <div class="app">
     <header class="app-header">
-      <h1 class="app-title">Ball Tracker</h1>
+      <h1 class="app-title">Action Track</h1>
     </header>
 
     <WorkflowStepper

@@ -1,8 +1,10 @@
 // useAppState composable — centralized reactive state + actions
-import { reactive } from 'vue'
+import { reactive, watch } from 'vue'
 import { createLogger } from '../utils/logger.js'
 
 const log = createLogger('AppState')
+
+const STORAGE_KEY = 'balltracker_state'
 
 const STEPS = [
   { key: 'upload',     label: 'Upload',     icon: 'upload' },
@@ -11,35 +13,116 @@ const STEPS = [
   { key: 'results',    label: 'Results',    icon: 'check' },
 ]
 
-const state = reactive({
-  // Workflow
-  currentStep: 0,
-  completedSteps: [],
+// ── Persistence helpers ──────────────────────────────────────────────────────
 
-  // Upload
-  file: null,
-  filePreviewUrl: null,
+// Fields that get saved to localStorage
+const PERSISTED_KEYS = [
+  'sport', 'detectionMode', 'everyN', 'minConf',           // settings
+  'jobId', 'inputVideoUrl', 'outputVideoUrl',               // results refs
+  'stats', 'detections', 'trajectory',                       // results data
+  'currentStep', 'completedSteps',                           // workflow position
+]
 
-  // Settings
-  sport: 'basketball',  // 'basketball' or 'football'
-  detectionMode: null,  // 'local' or 'roboflow' — set by fetchConfig
-  availableModes: [],   // populated from backend /api/config
-  everyN: 3,
-  minConf: 0.50,
+function loadPersistedState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if (!raw) return null
+    const saved = JSON.parse(raw)
+    log.info('Restored persisted state', { jobId: saved.jobId, step: saved.currentStep })
+    return saved
+  } catch (e) {
+    log.warn('Failed to load persisted state', e.message)
+    return null
+  }
+}
 
-  // Processing
-  processing: false,
-  statusMessage: '',
-  error: null,
+function saveState(state) {
+  try {
+    const toSave = {}
+    for (const key of PERSISTED_KEYS) {
+      toSave[key] = state[key]
+    }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave))
+  } catch (e) {
+    log.warn('Failed to persist state', e.message)
+  }
+}
 
-  // Results
-  jobId: null,
-  inputVideoUrl: null,
-  outputVideoUrl: null,
-  stats: null,
-  detections: null,
-  trajectory: null,
-})
+function clearPersistedState() {
+  try {
+    localStorage.removeItem(STORAGE_KEY)
+  } catch { /* ignore */ }
+}
+
+// ── Build initial state ──────────────────────────────────────────────────────
+
+function buildInitialState() {
+  const defaults = {
+    // Workflow
+    currentStep: 0,
+    completedSteps: [],
+
+    // Upload (never persisted — File objects can't be serialized)
+    file: null,
+    filePreviewUrl: null,
+
+    // Settings
+    sport: 'basketball',
+    detectionMode: null,
+    availableModes: [],
+    everyN: 3,
+    minConf: 0.50,
+
+    // Processing (transient)
+    processing: false,
+    statusMessage: '',
+    error: null,
+
+    // Results
+    jobId: null,
+    inputVideoUrl: null,
+    outputVideoUrl: null,
+    stats: null,
+    detections: null,
+    trajectory: null,
+  }
+
+  const saved = loadPersistedState()
+  if (!saved) return defaults
+
+  // Merge saved values over defaults
+  for (const key of PERSISTED_KEYS) {
+    if (saved[key] !== undefined && saved[key] !== null) {
+      defaults[key] = saved[key]
+    }
+  }
+
+  // If we had results, stay on results step.
+  // If we were mid-processing, fall back to configure (can't resume).
+  if (defaults.currentStep === 2) {
+    defaults.currentStep = 1
+    defaults.processing = false
+    defaults.statusMessage = ''
+  }
+
+  return defaults
+}
+
+const state = reactive(buildInitialState())
+
+// ── Auto-save on changes ─────────────────────────────────────────────────────
+// Debounced watcher — saves at most once per 500ms
+let saveTimer = null
+watch(
+  () => PERSISTED_KEYS.map(k => state[k]),
+  () => {
+    if (saveTimer) clearTimeout(saveTimer)
+    saveTimer = setTimeout(() => saveState(state), 500)
+  },
+  { deep: true }
+)
+
+// ── Actions ──────────────────────────────────────────────────────────────────
 
 function resetResults() {
   log.debug('resetResults()')
@@ -55,29 +138,23 @@ function resetResults() {
 function setFile(file) {
   log.info('setFile()', { name: file.name, size: file.size, type: file.type })
 
-  // Validate MIME type starts with "video/"
   if (!file.type.startsWith('video/')) {
     log.warn('File rejected — not a video MIME type', file.type)
     state.error = 'Only video files are accepted'
     return false
   }
 
-  // Clear any previous error
   state.error = null
 
-  // Revoke previous preview URL if it exists
   if (state.filePreviewUrl) {
     URL.revokeObjectURL(state.filePreviewUrl)
   }
 
-  // Set file and create preview URL
   state.file = file
   state.filePreviewUrl = URL.createObjectURL(file)
 
-  // Reset processing results
   resetResults()
 
-  // Mark upload step as completed and advance to configure
   if (!state.completedSteps.includes(0)) {
     state.completedSteps.push(0)
   }
@@ -93,23 +170,19 @@ function setFile(file) {
 function updateSettings({ everyN, minConf, sport, detectionMode }) {
   log.debug('updateSettings()', { everyN, minConf, sport, detectionMode })
 
-  // Clamp everyN to integer range [1, 30]
   if (everyN !== undefined) {
     const value = Math.round(everyN)
     state.everyN = isNaN(value) ? 3 : Math.max(1, Math.min(30, value))
   }
 
-  // Clamp minConf to float range [0, 1]
   if (minConf !== undefined) {
     state.minConf = isNaN(minConf) ? 0.5 : Math.max(0, Math.min(1, minConf))
   }
 
-  // Update sport selection
   if (sport !== undefined && (sport === 'basketball' || sport === 'football')) {
     state.sport = sport
   }
 
-  // Update detection mode (only if it's available)
   if (detectionMode !== undefined && state.availableModes.includes(detectionMode)) {
     state.detectionMode = detectionMode
   }
@@ -120,13 +193,11 @@ function updateSettings({ everyN, minConf, sport, detectionMode }) {
 function goToStep(index) {
   log.debug('goToStep()', { requested: index, current: state.currentStep, processing: state.processing })
 
-  // Block navigation if processing
   if (state.processing) {
     log.warn('Navigation blocked — processing in progress')
     return false
   }
 
-  // Only allow navigation to completed steps or the next step
   const isCompleted = state.completedSteps.includes(index)
   const isNextStep = index === state.currentStep + 1
 
@@ -147,7 +218,6 @@ function startProcessing() {
   state.currentStep = 2
   state.statusMessage = 'Processing your video...'
 
-  // Mark configure step as completed
   if (!state.completedSteps.includes(1)) {
     state.completedSteps.push(1)
   }
@@ -156,7 +226,6 @@ function startProcessing() {
 function completeProcessing(data) {
   log.info('completeProcessing()', { job_id: data.job_id, stats: data.stats })
 
-  // Atomic state update: set all fields in one operation
   Object.assign(state, {
     jobId: data.job_id,
     stats: data.stats,
@@ -169,7 +238,6 @@ function completeProcessing(data) {
     currentStep: 3
   })
 
-  // Mark processing and results steps as completed
   if (!state.completedSteps.includes(2)) {
     state.completedSteps.push(2)
   }
@@ -194,14 +262,38 @@ async function fetchConfig() {
     if (!res.ok) throw new Error(`Config fetch failed: ${res.status}`)
     const data = await res.json()
     state.availableModes = data.available_modes || []
-    state.detectionMode = data.default_mode || state.availableModes[0] || null
+    // Only override detectionMode if it wasn't restored or isn't valid
+    if (!state.detectionMode || !state.availableModes.includes(state.detectionMode)) {
+      state.detectionMode = data.default_mode || state.availableModes[0] || null
+    }
     log.info('Config loaded', { availableModes: state.availableModes, detectionMode: state.detectionMode })
   } catch (err) {
     log.error('fetchConfig() failed', err.message)
-    // Fallback: assume local only so the UI isn't broken
     state.availableModes = ['local']
-    state.detectionMode = 'local'
+    if (!state.detectionMode) state.detectionMode = 'local'
   }
+}
+
+function startNewSession() {
+  log.info('startNewSession() — clearing persisted state')
+  clearPersistedState()
+
+  // Reset everything except availableModes/detectionMode (those come from backend)
+  Object.assign(state, {
+    currentStep: 0,
+    completedSteps: [],
+    file: null,
+    filePreviewUrl: null,
+    processing: false,
+    statusMessage: '',
+    error: null,
+    jobId: null,
+    inputVideoUrl: null,
+    outputVideoUrl: null,
+    stats: null,
+    detections: null,
+    trajectory: null,
+  })
 }
 
 export function useAppState() {
@@ -216,5 +308,6 @@ export function useAppState() {
     setError,
     resetResults,
     fetchConfig,
+    startNewSession,
   }
 }

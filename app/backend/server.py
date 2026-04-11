@@ -8,6 +8,7 @@ Env vars:
   DETECTION_MODE    - "local" or "roboflow" (required)
   MODEL_PATH        - Path to YOLO .pt file (required when mode=local)
   BALL_CLASS_NAME   - Class name in the YOLO model (default: "basketball")
+  FOOTBALL_MODEL_PATH - Path to football YOLO .pt file (player+ball detection)
   ROBOFLOW_API_KEY  - Roboflow API key (required when mode=roboflow)
   ROBOFLOW_MODEL_ID - Roboflow model ID (default: "basketball-players-fy4c2/25")
   SERVER_HOST       - Bind host (default: "0.0.0.0")
@@ -20,17 +21,23 @@ API:
     - Form data: sport (basketball or football)
     - Optional form data: every_n (int), min_conf (float)
     - Returns: JSON with job_id, stats, detections, trajectory
+
+Football tracking:
+  Uses BotSORT for persistent player IDs. Ball carrier = nearest player to
+  the detected ball. When no ball is found, the carrier persists via track ID.
+  If no ball is ever detected, falls back to tracking a random player.
 """
 
 import os
 import uuid
+import random
 import argparse
 import time
 import logging
 import cv2
 import numpy as np
 import math
-from collections import deque
+from collections import deque, defaultdict
 from flask import Flask, request, send_file, jsonify, g
 from flask_cors import CORS
 from werkzeug.utils import secure_filename
@@ -54,6 +61,7 @@ CORS(app)
 
 # ── Config ────────────────────────────────────────────────────────────────────
 MODEL = None
+FOOTBALL_MODEL = None
 ROBOFLOW_CLIENT = None
 ROBOFLOW_MODEL_ID = None
 BALL_CLASS_NAME = os.getenv("BALL_CLASS_NAME", "basketball")
@@ -62,6 +70,11 @@ BALL_CLASS_IDX = None
 # Which backends are loaded (populated at startup)
 AVAILABLE_MODES = []  # subset of ["local", "roboflow"]
 DEFAULT_MODE = None
+
+# Football carrier tracking constants
+FOOTBALL_MAX_BALL_PLAYER_DIST = 150   # max px to assign ball to a player
+FOOTBALL_CARRIER_PERSIST_FRAMES = 90  # persist carrier when ball not visible
+FOOTBALL_FALLBACK_TRACK_FRAMES = 60   # how long to follow a random player fallback
 
 # Storage folders
 UPLOAD_FOLDER = "app/backend/storage/uploads"
@@ -284,11 +297,145 @@ def detect_ball_positions(video_path, every_n, sport='basketball', detection_mod
 
 
 def detect_ball_positions_football_placeholder(video_path, every_n):
-    """Placeholder for football carrier tracking - to be implemented."""
-    # For now, return empty results
-    # This will be replaced with actual football carrier tracking logic
-    print("Football tracking not yet implemented - using placeholder")
-    return {}
+    """
+    Football carrier tracking with ball-carrier anchor + random-player fallback.
+
+    Pipeline:
+      1. YOLO detection (players + ball) via model.track() with BotSORT
+      2. Ball carrier = nearest player to ball when ball is detected (anchor)
+      3. Carrier persists through track ID when ball is not visible
+      4. FALLBACK: if no ball is ever found after a window, pick a random
+         tracked player and follow them instead
+
+    Returns dict[frame_idx] -> (x_center, confidence) for the crop pipeline.
+    """
+    if FOOTBALL_MODEL is None:
+        log.warning("Football model not loaded — returning empty detections")
+        return {}
+
+    log.info("detect_ball_positions_football: video=%s every_n=%d", video_path, every_n)
+
+    cap = cv2.VideoCapture(video_path)
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    cap.release()
+
+    cap = cv2.VideoCapture(video_path)
+    results = {}                          # frame -> (x, conf)
+    track_history = defaultdict(list)     # track_id -> [(frame, cx, cy)]
+    carrier_id = None                     # current ball carrier track ID
+    carrier_frame = -999                  # frame when carrier was last anchored
+    fallback_id = None                    # random player fallback track ID
+    fallback_frame = -999                 # when fallback was assigned
+    total_ball_dets = 0
+    frame_idx = 0
+
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+
+        if frame_idx % every_n == 0:
+            track_results = FOOTBALL_MODEL.track(
+                frame, persist=True, tracker="botsort.yaml",
+                conf=0.25, verbose=False,
+            )
+            result = track_results[0]
+            boxes = result.boxes
+
+            players = []
+            balls = []
+
+            if boxes is not None and len(boxes) > 0:
+                for i in range(len(boxes)):
+                    cls_id = int(boxes.cls[i])
+                    cls_name = FOOTBALL_MODEL.names[cls_id]
+                    conf = float(boxes.conf[i])
+                    x1, y1, x2, y2 = boxes.xyxy[i].cpu().numpy().tolist()
+                    track_id = int(boxes.id[i]) if boxes.id is not None else None
+
+                    det = {
+                        "class": cls_name, "conf": conf,
+                        "bbox": [x1, y1, x2, y2], "track_id": track_id,
+                    }
+                    if cls_name.lower() == "player":
+                        players.append(det)
+                        if track_id is not None:
+                            cx = (x1 + x2) / 2
+                            cy = (y1 + y2) / 2
+                            track_history[track_id].append((frame_idx, cx, cy))
+                    elif cls_name.lower() == "ball":
+                        balls.append(det)
+
+            # ── Ball carrier logic ────────────────────────────────────────
+            if balls and players:
+                best_ball = max(balls, key=lambda b: b["conf"])
+                bx = (best_ball["bbox"][0] + best_ball["bbox"][2]) / 2
+                by = (best_ball["bbox"][1] + best_ball["bbox"][3]) / 2
+                total_ball_dets += 1
+
+                nearest_dist = float("inf")
+                nearest_player = None
+                for p in players:
+                    if p["track_id"] is None:
+                        continue
+                    px = (p["bbox"][0] + p["bbox"][2]) / 2
+                    py = p["bbox"][3]  # bottom-center (feet)
+                    d = math.hypot(bx - px, by - py)
+                    if d < nearest_dist:
+                        nearest_dist = d
+                        nearest_player = p
+
+                if nearest_player and nearest_dist <= FOOTBALL_MAX_BALL_PLAYER_DIST:
+                    carrier_id = nearest_player["track_id"]
+                    carrier_frame = frame_idx
+                    fallback_id = None  # clear fallback when we have a real anchor
+
+                # Record ball x position as the anchor
+                results[frame_idx] = (bx, best_ball["conf"])
+
+            elif carrier_id is not None:
+                # No ball visible — follow the carrier by track ID
+                frames_since = frame_idx - carrier_frame
+                if frames_since <= FOOTBALL_CARRIER_PERSIST_FRAMES:
+                    # Find carrier in current players
+                    for p in players:
+                        if p["track_id"] == carrier_id:
+                            cx = (p["bbox"][0] + p["bbox"][2]) / 2
+                            results[frame_idx] = (cx, 0.5)  # synthetic conf
+                            break
+                else:
+                    carrier_id = None  # expired
+
+            # ── Fallback: no ball AND no carrier — pick a random player ───
+            if frame_idx not in results and players:
+                tracked_players = [p for p in players if p["track_id"] is not None]
+                if tracked_players:
+                    # Reuse existing fallback if still visible
+                    if fallback_id is not None and (frame_idx - fallback_frame) <= FOOTBALL_FALLBACK_TRACK_FRAMES:
+                        for p in tracked_players:
+                            if p["track_id"] == fallback_id:
+                                cx = (p["bbox"][0] + p["bbox"][2]) / 2
+                                results[frame_idx] = (cx, 0.3)
+                                break
+                        else:
+                            fallback_id = None  # lost track
+
+                    # Assign new fallback if needed
+                    if fallback_id is None and tracked_players:
+                        pick = random.choice(tracked_players)
+                        fallback_id = pick["track_id"]
+                        fallback_frame = frame_idx
+                        cx = (pick["bbox"][0] + pick["bbox"][2]) / 2
+                        results[frame_idx] = (cx, 0.3)
+
+        frame_idx += 1
+        if frame_idx % 100 == 0:
+            log.debug("  football tracking frame %d/%d", frame_idx, total_frames)
+
+    cap.release()
+    log.info("detect_ball_positions_football: %d frames, %d ball dets, %d anchor points",
+             total_frames, total_ball_dets, len(results))
+    return results
 
 
 # ── Filtering & smoothing ─────────────────────────────────────────────────────
@@ -366,6 +513,17 @@ def crop_and_write(video_path, output_path, x_all):
     cw = int(round(fh * 9 / 16))
 
     writer = cv2.VideoWriter(output_path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (cw, fh))
+
+    for i in range(total):
+        ok, frame = cap.read()
+        if not ok:
+            break
+        left = int(round(float(x_all[i]) - cw / 2))
+        left = max(0, min(left, fw - cw))
+        writer.write(frame[:, left:left+cw])
+
+    cap.release()
+    writer.release()
 
     for i in range(total):
         ok, frame = cap.read()
@@ -675,12 +833,14 @@ def init_models():
     """
     Load every detection backend that has valid config.
     At least one of local or roboflow must be configured.
+    Also loads the football model if FOOTBALL_MODEL_PATH is set.
     """
-    global MODEL, ROBOFLOW_CLIENT, ROBOFLOW_MODEL_ID
+    global MODEL, FOOTBALL_MODEL, ROBOFLOW_CLIENT, ROBOFLOW_MODEL_ID
     global BALL_CLASS_NAME, BALL_CLASS_IDX
     global AVAILABLE_MODES, DEFAULT_MODE
 
     model_path = os.getenv("MODEL_PATH", "")
+    football_model_path = os.getenv("FOOTBALL_MODEL_PATH", "")
     class_name = os.getenv("BALL_CLASS_NAME", "basketball")
     api_key = os.getenv("ROBOFLOW_API_KEY", "")
     model_id = os.getenv("ROBOFLOW_MODEL_ID", "basketball-players-fy4c2/25")
@@ -688,7 +848,7 @@ def init_models():
     BALL_CLASS_NAME = class_name
     AVAILABLE_MODES = []
 
-    # ── Try loading local YOLO model ──────────────────────────────────────
+    # ── Try loading local YOLO model (basketball) ─────────────────────────
     if model_path:
         if not os.path.isfile(model_path):
             log.warning("MODEL_PATH set to '%s' but file not found — skipping local model", model_path)
@@ -713,6 +873,19 @@ def init_models():
             except Exception as e:
                 log.error("Failed to load local model: %s", e)
 
+    # ── Try loading football YOLO model ───────────────────────────────────
+    if football_model_path:
+        if not os.path.isfile(football_model_path):
+            log.warning("FOOTBALL_MODEL_PATH set to '%s' but file not found — skipping", football_model_path)
+        else:
+            try:
+                from ultralytics import YOLO
+                log.info("Loading football YOLO model: %s", football_model_path)
+                FOOTBALL_MODEL = YOLO(football_model_path)
+                log.info("Football model classes: %s", FOOTBALL_MODEL.names)
+            except Exception as e:
+                log.error("Failed to load football model: %s", e)
+
     # ── Try loading Roboflow client ───────────────────────────────────────
     if api_key:
         try:
@@ -728,15 +901,22 @@ def init_models():
             log.error("Failed to init Roboflow client: %s", e)
 
     # ── Validate at least one is loaded ───────────────────────────────────
-    if not AVAILABLE_MODES:
+    if not AVAILABLE_MODES and FOOTBALL_MODEL is None:
         raise RuntimeError(
             "No detection backend available. "
-            "Set MODEL_PATH for local YOLO and/or ROBOFLOW_API_KEY for cloud inference in your .env"
+            "Set MODEL_PATH for local YOLO, ROBOFLOW_API_KEY for cloud inference, "
+            "and/or FOOTBALL_MODEL_PATH for football in your .env"
         )
 
     # Default to whichever is available (prefer local if both)
-    DEFAULT_MODE = AVAILABLE_MODES[0]
+    if AVAILABLE_MODES:
+        DEFAULT_MODE = AVAILABLE_MODES[0]
+    else:
+        DEFAULT_MODE = "local"  # football-only mode
+        AVAILABLE_MODES.append("local")
     log.info("Available detection modes: %s (default: %s)", AVAILABLE_MODES, DEFAULT_MODE)
+    if FOOTBALL_MODEL is not None:
+        log.info("Football model: loaded ✓")
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────
