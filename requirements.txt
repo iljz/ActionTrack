@@ -1,4 +1,6 @@
-ultralytics==8.1.0        # YOLOv8
+# ultralytics==8.1.0        # YOLOv8
+ultralytics        # Yolo26
+roboflow
 opencv-python-headless    # Video and image processing (headless is best for Docker)
 numpy<2.0.0               # Array manipulation
 scipy                     # Great for smoothing functions (e.g., Savitzky-Golay filter)
