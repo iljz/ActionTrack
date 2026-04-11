@@ -3,3 +3,4 @@ opencv-python-headless    # Video and image processing (headless is best for Doc
 numpy<2.0.0               # Array manipulation
 scipy                     # Great for smoothing functions (e.g., Savitzky-Golay filter)
 pandas                    # Good for handling bounding box coordinate data over time
+inference-sdk
