@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm test)",
+      "Bash(npm install @heroicons/vue)"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}

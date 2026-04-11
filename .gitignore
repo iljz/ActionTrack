@@ -1,6 +1,73 @@
-*/.env
+# ── OS ────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
 
-basketball_test/videos/
+# ── IDE / Editor ──────────────────────────────────────────
 .vscode/
-.vscode
+.idea/
+*.swp
+*.swo
+*~
+
+# ── Environment & secrets ─────────────────────────────────
+.env
+*.env
+.env.*
+
+# ── Python ────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+dist/
+build/
+venv/
+.venv/
+
+# ── Node / Frontend ──────────────────────────────────────
+node_modules/
+app/frontend/dist/
+
+# ── ML models & weights ──────────────────────────────────
+*.pt
+*.pth
+*.onnx
+*.tflite
+models/
+
+# ── Media (videos, images, temp frames) ──────────────────
 *.mp4
+*.mov
+*.avi
+*.mkv
+*.webm
+*.gif
+*.jpg
+*.jpeg
+*.png
+!TrackNet/pics/tracknet_arch.jpg
+
+# ── Backend storage (uploads & outputs) ──────────────────
+app/backend/storage/uploads/
+app/backend/storage/outputs/
+app/backend/storage/_temp_frame.jpg
+app/backend/app/
+
+# ── Test artifacts ────────────────────────────────────────
+basketball_test/videos/
+basketball_test/videos_output/
+basketball_test/videos_output_cloud/
+basketball_test/videos_output_custom_model/
+basketball_test/sample_frames/
+basketball_test/temp_frame.jpg
+football_test/videos/
+football_test/carrier_results/
+football_test/test_results/
+football_test/football_test/
+football_test/test_frontend/
+gemini_sample/
+
+# ── Misc ──────────────────────────────────────────────────
+*.log
+*.tmp
+*.bak

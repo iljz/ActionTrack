@@ -9,20 +9,33 @@ Usage:
   python app/backend/server.py --api-key YOUR_KEY --model-id basketball-players-fy4c2/25
 
 API:
-  POST /process
+  POST /process-with-stats
     - Form data: video file as 'video'
-    - Optional query params: every (int), min_confidence (float)
-    - Returns: cropped mp4 video
+    - Form data: sport (basketball or football)
+    - Optional query params: every_n (int), min_conf (float)
+    - Returns: JSON with job_id, stats, detections, trajectory
 """
 
 import os
 import uuid
 import argparse
+import time
+import logging
 import cv2
 import numpy as np
-from flask import Flask, request, send_file, jsonify
+import math
+from collections import deque
+from flask import Flask, request, send_file, jsonify, g
 from flask_cors import CORS
 from werkzeug.utils import secure_filename
+
+# ── Logging setup ─────────────────────────────────────────────────────────────
+logging.basicConfig(
+    level=logging.DEBUG,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+log = logging.getLogger("balltracker")
 
 app = Flask(__name__)
 CORS(app)
@@ -50,13 +63,39 @@ ANCHOR_MEDIAN_WIN = 5
 TRACK_SMOOTH_PASS = 2
 MAX_STEP = 42.0
 
+# Basketball-specific tracking parameters (velocity & inertia)
+MAX_ASPECT_RATIO_DEV = 0.35   # Aspect ratios between 0.65 and 1.35
+MAX_PIXELS_PER_FRAME = 80     # Max Euclidean distance ball can move in 1 frame
+MOMENTUM_WEIGHT = 0.8          # How strongly to favor expected trajectory
+VELOCITY_HISTORY_K = 4         # Track average velocity over last 4 successful frames
+
 # Job storage for downloads
 JOBS = {}
+
+
+# ── Request logging middleware ────────────────────────────────────────────────
+
+@app.before_request
+def log_request_start():
+    g.start_time = time.time()
+    log.info("→ %s %s", request.method, request.path)
+    if request.content_type and "multipart" in request.content_type:
+        log.debug("  Content-Type: multipart/form-data (file upload)")
+    elif request.content_type:
+        log.debug("  Content-Type: %s", request.content_type)
+
+
+@app.after_request
+def log_request_end(response):
+    elapsed = (time.time() - getattr(g, "start_time", time.time())) * 1000
+    log.info("← %s %s → %s (%.0fms)", request.method, request.path, response.status_code, elapsed)
+    return response
 
 
 # ── Detection ─────────────────────────────────────────────────────────────────
 
 def detect_ball_positions_local(video_path, every_n):
+    log.info("detect_ball_positions_local: video=%s every_n=%d", video_path, every_n)
     cap = cv2.VideoCapture(video_path)
     frame_idx = 0
     results = {}
@@ -86,10 +125,12 @@ def detect_ball_positions_local(video_path, every_n):
         frame_idx += 1
 
     cap.release()
+    log.info("detect_ball_positions_local: scanned %d frames, %d detections", frame_idx, len(results))
     return results
 
 
 def detect_ball_positions_roboflow(video_path, every_n):
+    log.info("detect_ball_positions_roboflow: video=%s every_n=%d", video_path, every_n)
     cap = cv2.VideoCapture(video_path)
     frame_idx = 0
     results = {}
@@ -111,14 +152,126 @@ def detect_ball_positions_roboflow(video_path, every_n):
         frame_idx += 1
 
     cap.release()
+    log.info("detect_ball_positions_roboflow: scanned %d frames, %d detections", frame_idx, len(results))
     return results
 
 
-def detect_ball_positions(video_path, every_n):
-    if USE_ROBOFLOW:
-        return detect_ball_positions_roboflow(video_path, every_n)
+def detect_ball_positions_basketball_roboflow(video_path, every_n):
+    """Basketball detection with velocity and inertia tracking for Roboflow."""
+    log.info("detect_ball_positions_basketball_roboflow: video=%s every_n=%d", video_path, every_n)
+    cap = cv2.VideoCapture(video_path)
+    frame_idx = 0
+    results = {}
+
+    last_frame_idx = -1
+    last_x, last_y = None, None
+
+    # Velocity history buffer for momentum tracking
+    velocity_history = deque(maxlen=VELOCITY_HISTORY_K)
+    vx, vy = 0.0, 0.0
+
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+
+        if frame_idx % every_n == 0:
+            cv2.imwrite(TEMP_FRAME, frame)
+            result = ROBOFLOW_CLIENT.infer(TEMP_FRAME, model_id=ROBOFLOW_MODEL_ID)
+
+            # Filter by aspect ratio (basketball shape)
+            valid_preds = []
+            for p in result["predictions"]:
+                if p["class"] == "Ball":
+                    w, h = p.get("width", 0), p.get("height", 0)
+                    if h > 0:
+                        aspect_ratio = w / h
+                        if (1.0 - MAX_ASPECT_RATIO_DEV) <= aspect_ratio <= (1.0 + MAX_ASPECT_RATIO_DEV):
+                            valid_preds.append(p)
+
+            if not valid_preds:
+                print(f"  Frame {frame_idx}: no ball passed shape filter")
+            else:
+                best_pred = None
+                best_score = float('-inf')
+
+                if last_x is None:
+                    # First frame: take highest confidence
+                    best_pred = max(valid_preds, key=lambda p: p["confidence"])
+                else:
+                    # Use velocity and inertia to select best detection
+                    frames_elapsed = frame_idx - last_frame_idx
+                    expected_x = last_x + (vx * frames_elapsed)
+                    expected_y = last_y + (vy * frames_elapsed)
+
+                    for p in valid_preds:
+                        # Distance-based filtering
+                        dist = math.hypot(p["x"] - last_x, p["y"] - last_y)
+                        if dist > (MAX_PIXELS_PER_FRAME * frames_elapsed):
+                            continue
+
+                        # Score based on confidence and momentum
+                        dist_from_expected = math.hypot(p["x"] - expected_x, p["y"] - expected_y)
+                        penalty = (dist_from_expected / (MAX_PIXELS_PER_FRAME * frames_elapsed)) * MOMENTUM_WEIGHT
+                        score = p["confidence"] - penalty
+
+                        if score > best_score:
+                            best_score = score
+                            best_pred = p
+
+                # Reject very low scores
+                if best_score != float('-inf') and best_score < 0.20:
+                    best_pred = None
+
+                if best_pred:
+                    # Update velocity history
+                    if last_x is not None:
+                        frames_elapsed = frame_idx - last_frame_idx
+                        current_vx = (best_pred["x"] - last_x) / frames_elapsed
+                        current_vy = (best_pred["y"] - last_y) / frames_elapsed
+
+                        velocity_history.append((current_vx, current_vy))
+
+                        # Calculate average velocity
+                        vx = sum(v[0] for v in velocity_history) / len(velocity_history)
+                        vy = sum(v[1] for v in velocity_history) / len(velocity_history)
+
+                    last_x, last_y = best_pred["x"], best_pred["y"]
+                    last_frame_idx = frame_idx
+                    results[frame_idx] = (best_pred["x"], best_pred["confidence"])
+
+        frame_idx += 1
+
+    cap.release()
+    log.info("detect_ball_positions_basketball_roboflow: scanned %d frames, %d detections", frame_idx, len(results))
+    return results
+
+
+def detect_ball_positions(video_path, every_n, sport='basketball'):
+    """Dispatch to appropriate detection method based on sport."""
+    log.info("detect_ball_positions: sport=%s, roboflow=%s", sport, USE_ROBOFLOW)
+    if sport == 'basketball':
+        if USE_ROBOFLOW:
+            return detect_ball_positions_basketball_roboflow(video_path, every_n)
+        else:
+            return detect_ball_positions_local(video_path, every_n)
+    elif sport == 'football':
+        # Placeholder for football tracking
+        return detect_ball_positions_football_placeholder(video_path, every_n)
     else:
-        return detect_ball_positions_local(video_path, every_n)
+        # Default to basic tracking
+        if USE_ROBOFLOW:
+            return detect_ball_positions_roboflow(video_path, every_n)
+        else:
+            return detect_ball_positions_local(video_path, every_n)
+
+
+def detect_ball_positions_football_placeholder(video_path, every_n):
+    """Placeholder for football carrier tracking - to be implemented."""
+    # For now, return empty results
+    # This will be replaced with actual football carrier tracking logic
+    print("Football tracking not yet implemented - using placeholder")
+    return {}
 
 
 # ── Filtering & smoothing ─────────────────────────────────────────────────────
@@ -211,19 +364,25 @@ def crop_and_write(video_path, output_path, x_all):
 
 # ── Process video ─────────────────────────────────────────────────────────────
 
-def process_video(input_path, output_path, every_n, min_conf):
-    detections = detect_ball_positions(input_path, every_n)
+def process_video(input_path, output_path, every_n, min_conf, sport='basketball'):
+    log.info("process_video: input=%s sport=%s every_n=%d min_conf=%.2f", input_path, sport, every_n, min_conf)
+    t0 = time.time()
+
+    detections = detect_ball_positions(input_path, every_n, sport)
+    log.debug("Raw detections: %d", len(detections))
 
     cap = cv2.VideoCapture(input_path)
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    fps = cap.get(cv2.CAP_PROP_FPS)
+    fps = float(cap.get(cv2.CAP_PROP_FPS))
     fw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     fh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     cap.release()
     cw = int(round(fh * 9 / 16))
 
     frame_to_x = filter_low_confidence(detections, min_conf)
+    log.debug("After confidence filter (>=%.2f): %d anchors", min_conf, len(frame_to_x))
     frame_to_x = reject_outliers(frame_to_x, OUTLIER_MAX_JUMP)
+    log.debug("After outlier rejection: %d anchors", len(frame_to_x))
     frame_to_x = median_smooth_anchors(frame_to_x, ANCHOR_MEDIAN_WIN)
 
     if not frame_to_x:
@@ -243,7 +402,7 @@ def process_video(input_path, output_path, every_n, min_conf):
     
     # Format raw detections for response
     raw_detection_list = [
-        {"frame": f, "x": round(x, 1), "confidence": round(c, 3)}
+        {"frame": int(f), "x": round(float(x), 1), "confidence": round(float(c), 3)}
         for f, (x, c) in sorted(detections.items())
     ]
     
@@ -271,6 +430,10 @@ def process_video(input_path, output_path, every_n, min_conf):
         "crop_width": cw,
         "fps": fps
     }
+
+    elapsed = time.time() - t0
+    log.info("process_video complete in %.1fs — %d detections, %d frames, %.1f%% rate",
+             elapsed, len(detections), total_frames, stats["detection_rate"])
     
     return stats, raw_detection_list, interpolated_trajectory
 
@@ -280,10 +443,12 @@ def process_video(input_path, output_path, every_n, min_conf):
 @app.route("/process", methods=["POST"])
 def process_endpoint():
     if "video" not in request.files:
+        log.warning("No video file in request")
         return jsonify({"error": "No video file provided"}), 400
 
     video_file = request.files["video"]
     if video_file.filename == "":
+        log.warning("Empty filename in upload")
         return jsonify({"error": "Empty filename"}), 400
 
     every_n = request.args.get("every", DEFAULT_EVERY, type=int)
@@ -295,6 +460,8 @@ def process_endpoint():
     input_path = os.path.join(UPLOAD_FOLDER, f"{job_id}_{input_filename}")
     output_path = os.path.join(OUTPUT_FOLDER, f"{job_id}_{input_filename}")
 
+    log.info("Job %s: /process upload=%s every_n=%d min_conf=%.2f stats=%s",
+             job_id, input_filename, every_n, min_conf, return_stats)
     video_file.save(input_path)
 
     try:
@@ -308,6 +475,7 @@ def process_endpoint():
         }
         
         if return_stats:
+            log.info("Job %s: returning stats JSON", job_id)
             return jsonify({
                 "stats": stats,
                 "detections": raw_detections,
@@ -315,6 +483,7 @@ def process_endpoint():
                 "output_url": f"/download/{job_id}/output"
             })
         else:
+            log.info("Job %s: returning video file", job_id)
             return send_file(
                 output_path,
                 mimetype="video/mp4",
@@ -322,6 +491,7 @@ def process_endpoint():
                 download_name=f"cropped_{input_filename}"
             )
     except Exception as e:
+        log.exception("Job %s: processing failed", job_id)
         return jsonify({"error": str(e)}), 500
 
 
@@ -329,39 +499,56 @@ def process_endpoint():
 def process_with_stats_endpoint():
     """Process video and return stats + detection data along with the video."""
     if "video" not in request.files:
+        log.warning("No video file in request")
         return jsonify({"error": "No video file provided"}), 400
 
     video_file = request.files["video"]
     if video_file.filename == "":
+        log.warning("Empty filename in upload")
         return jsonify({"error": "Empty filename"}), 400
 
-    every_n = request.args.get("every", DEFAULT_EVERY, type=int)
-    min_conf = request.args.get("min_confidence", DEFAULT_MIN_CONF, type=float)
+    # Get parameters from form data
+    every_n = int(request.form.get("every_n", DEFAULT_EVERY))
+    min_conf = float(request.form.get("min_conf", DEFAULT_MIN_CONF))
+    sport = request.form.get("sport", "basketball")  # basketball or football
+
+    # Validate sport parameter
+    if sport not in ['basketball', 'football']:
+        log.warning("Invalid sport parameter: %s", sport)
+        return jsonify({"error": "Invalid sport. Must be 'basketball' or 'football'"}), 400
 
     job_id = str(uuid.uuid4())[:8]
     input_filename = secure_filename(video_file.filename)
     input_path = os.path.join(UPLOAD_FOLDER, f"{job_id}_{input_filename}")
     output_path = os.path.join(OUTPUT_FOLDER, f"{job_id}_{input_filename}")
 
+    log.info("Job %s: saving upload %s (%s, every_n=%d, min_conf=%.2f)",
+             job_id, input_filename, sport, every_n, min_conf)
     video_file.save(input_path)
+    file_size_mb = os.path.getsize(input_path) / (1024 * 1024)
+    log.debug("Job %s: saved %.1f MB to %s", job_id, file_size_mb, input_path)
 
     try:
-        stats, raw_detections, trajectory = process_video(input_path, output_path, every_n, min_conf)
-        
+        stats, raw_detections, trajectory = process_video(input_path, output_path, every_n, min_conf, sport)
+
         # Store paths for later download
         JOBS[job_id] = {
             "input": input_path,
             "output": output_path,
-            "filename": input_filename
+            "filename": input_filename,
+            "sport": sport
         }
-        
+
+        log.info("Job %s: complete — %d detections, returning stats", job_id, len(raw_detections))
         return jsonify({
             "job_id": job_id,
             "stats": stats,
             "detections": raw_detections,
-            "trajectory": trajectory
+            "trajectory": trajectory,
+            "sport": sport
         })
     except Exception as e:
+        log.exception("Job %s: processing failed", job_id)
         if os.path.exists(input_path):
             os.remove(input_path)
         return jsonify({"error": str(e)}), 500
@@ -371,6 +558,7 @@ def process_with_stats_endpoint():
 def download_file(job_id, file_type):
     """Download input or output video for a job."""
     if job_id not in JOBS:
+        log.warning("Download request for unknown job: %s", job_id)
         return jsonify({"error": "Job not found"}), 404
     
     job = JOBS[job_id]
@@ -381,11 +569,14 @@ def download_file(job_id, file_type):
         path = job["output"]
         name = f"cropped_{job['filename']}"
     else:
+        log.warning("Invalid file_type: %s", file_type)
         return jsonify({"error": "Invalid file type"}), 400
     
     if not os.path.exists(path):
+        log.error("File not found on disk: %s", path)
         return jsonify({"error": "File not found"}), 404
     
+    log.debug("Serving %s for job %s: %s", file_type, job_id, path)
     return send_file(path, mimetype="video/mp4")
 
 
@@ -450,10 +641,10 @@ def health():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Video processing server")
     parser.add_argument("--model", type=str, help="Path to local YOLO .pt model")
-    parser.add_argument("--class-name", type=str, default="ball", help="Ball class name (for local model)")
+    parser.add_argument("--class-name", type=str, default="basketball", help="Ball class name (for local model)")
     parser.add_argument("--api-key", type=str, help="Roboflow API key")
     parser.add_argument("--model-id", type=str, default="basketball-players-fy4c2/25", help="Roboflow model ID")
-    parser.add_argument("--port", type=int, default=5000, help="Server port")
+    parser.add_argument("--port", type=int, default=5001, help="Server port")
     parser.add_argument("--host", type=str, default="0.0.0.0", help="Server host")
     args = parser.parse_args()
 
@@ -487,4 +678,4 @@ if __name__ == "__main__":
         parser.error("Must provide either --model (local) or --api-key (Roboflow)")
 
     print(f"Starting server on {args.host}:{args.port}")
-    app.run(host=args.host, port=args.port, debug=False)
+    app.run(host=args.host, port=args.port, debug=True)
