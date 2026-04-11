@@ -51,22 +51,14 @@ def auto_reframe(input_path, output_path, target_ratio=9/16, smoothing_alpha=0.1
             x1, y1, x2, y2 = boxes[target_idx]
             target_cx = (x1 + x2) / 2
 
-        # 6. Apply EMA Smoothing Controller
-        if target_cx is not None:
-            if smoothed_cx is None:
-                smoothed_cx = target_cx # Initialize on first detection
-            else:
-                # EMA Formula: C_t = alpha * Target + (1 - alpha) * C_{t-1}
-                smoothed_cx = (smoothing_alpha * target_cx) + ((1 - smoothing_alpha) * smoothed_cx)
-        else:
-            # Fallback if no target: keep camera still or default to center
-            if smoothed_cx is None:
-                smoothed_cx = orig_w / 2
+        # 6. Smoothing disabled — use raw detection, fallback to center
+        if target_cx is None:
+            target_cx = orig_w / 2
 
         # 7. Calculate Crop Boundaries
         half_w = crop_w / 2
-        crop_x1 = int(smoothed_cx - half_w)
-        crop_x2 = int(smoothed_cx + half_w)
+        crop_x1 = int(target_cx - half_w)
+        crop_x2 = int(target_cx + half_w)
 
         # 8. Boundary Clamping (Prevent crashing at the edges of the frame)
         if crop_x1 < 0:
@@ -93,6 +85,6 @@ if __name__ == "__main__":
     # Ensure you have a video named 'input.mp4' in your directory
     auto_reframe(
         input_path="football_20251129_Pass_59yd_Int_gam958f3b0b7b_Chico_High_School_vs_Foothill_High_School_-_Palo_Cedro.mp4", 
-        output_path="output_9x16.mp4", 
+        output_path="output_test_2.mp4", 
         smoothing_alpha=0.08 # Lower is smoother but lags behind fast movement
     )
