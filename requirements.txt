@@ -6,3 +6,4 @@ numpy<2.0.0               # Array manipulation
 scipy                     # Great for smoothing functions (e.g., Savitzky-Golay filter)
 pandas                    # Good for handling bounding box coordinate data over time
 inference-sdk
+huggingface_hub
