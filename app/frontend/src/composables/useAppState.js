@@ -22,6 +22,8 @@ const state = reactive({
 
   // Settings
   sport: 'basketball',  // 'basketball' or 'football'
+  detectionMode: null,  // 'local' or 'roboflow' — set by fetchConfig
+  availableModes: [],   // populated from backend /api/config
   everyN: 3,
   minConf: 0.50,
 
@@ -35,6 +37,8 @@ const state = reactive({
   inputVideoUrl: null,
   outputVideoUrl: null,
   stats: null,
+  detections: null,
+  trajectory: null,
 })
 
 function resetResults() {
@@ -43,6 +47,8 @@ function resetResults() {
   state.inputVideoUrl = null
   state.outputVideoUrl = null
   state.stats = null
+  state.detections = null
+  state.trajectory = null
   state.error = null
 }
 
@@ -84,8 +90,8 @@ function setFile(file) {
   return true
 }
 
-function updateSettings({ everyN, minConf, sport }) {
-  log.debug('updateSettings()', { everyN, minConf, sport })
+function updateSettings({ everyN, minConf, sport, detectionMode }) {
+  log.debug('updateSettings()', { everyN, minConf, sport, detectionMode })
 
   // Clamp everyN to integer range [1, 30]
   if (everyN !== undefined) {
@@ -103,7 +109,12 @@ function updateSettings({ everyN, minConf, sport }) {
     state.sport = sport
   }
 
-  log.debug('Settings after update', { sport: state.sport, everyN: state.everyN, minConf: state.minConf })
+  // Update detection mode (only if it's available)
+  if (detectionMode !== undefined && state.availableModes.includes(detectionMode)) {
+    state.detectionMode = detectionMode
+  }
+
+  log.debug('Settings after update', { sport: state.sport, everyN: state.everyN, minConf: state.minConf, detectionMode: state.detectionMode })
 }
 
 function goToStep(index) {
@@ -149,6 +160,8 @@ function completeProcessing(data) {
   Object.assign(state, {
     jobId: data.job_id,
     stats: data.stats,
+    detections: data.detections || [],
+    trajectory: data.trajectory || [],
     inputVideoUrl: `/api/download/${data.job_id}/input`,
     outputVideoUrl: `/api/download/${data.job_id}/output`,
     processing: false,
@@ -174,6 +187,23 @@ function setError(msg) {
   state.statusMessage = ''
 }
 
+async function fetchConfig() {
+  log.info('fetchConfig() — loading available detection modes from backend')
+  try {
+    const res = await fetch('/api/config')
+    if (!res.ok) throw new Error(`Config fetch failed: ${res.status}`)
+    const data = await res.json()
+    state.availableModes = data.available_modes || []
+    state.detectionMode = data.default_mode || state.availableModes[0] || null
+    log.info('Config loaded', { availableModes: state.availableModes, detectionMode: state.detectionMode })
+  } catch (err) {
+    log.error('fetchConfig() failed', err.message)
+    // Fallback: assume local only so the UI isn't broken
+    state.availableModes = ['local']
+    state.detectionMode = 'local'
+  }
+}
+
 export function useAppState() {
   return {
     state,
@@ -185,5 +215,6 @@ export function useAppState() {
     completeProcessing,
     setError,
     resetResults,
+    fetchConfig,
   }
 }

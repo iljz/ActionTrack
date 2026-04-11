@@ -3,14 +3,21 @@
     <h2 class="results-title">Processing Complete</h2>
 
     <VideoComparison
-      v-if="inputVideoUrl && outputVideoUrl"
-      :inputVideoUrl="inputVideoUrl"
-      :outputVideoUrl="outputVideoUrl"
+      v-if="state.inputVideoUrl && state.outputVideoUrl"
+      :inputVideoUrl="state.inputVideoUrl"
+      :outputVideoUrl="state.outputVideoUrl"
+    />
+
+    <TrajectoryChart
+      v-if="state.stats && (state.detections?.length || state.trajectory?.length)"
+      :detections="state.detections"
+      :trajectory="state.trajectory"
+      :stats="state.stats"
     />
 
     <StatsDisplay
-      v-if="stats"
-      :stats="stats"
+      v-if="state.stats"
+      :stats="state.stats"
     />
   </div>
 </template>
@@ -18,12 +25,10 @@
 <script setup>
 import { useAppState } from '../composables/useAppState.js'
 import VideoComparison from './VideoComparison.vue'
+import TrajectoryChart from './TrajectoryChart.vue'
 import StatsDisplay from './StatsDisplay.vue'
 
 const { state } = useAppState()
-
-// Expose state values
-const { inputVideoUrl, outputVideoUrl, stats } = state
 </script>
 
 <style scoped>

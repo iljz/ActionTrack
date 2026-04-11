@@ -28,6 +28,8 @@
         :sport="state.sport"
         :everyN="state.everyN"
         :minConf="state.minConf"
+        :detectionMode="state.detectionMode"
+        :availableModes="state.availableModes"
         @update="updateSettings"
         @process="startProcessing"
       />
@@ -42,6 +44,7 @@
         :sport="state.sport"
         :everyN="state.everyN"
         :minConf="state.minConf"
+        :detectionMode="state.detectionMode"
         @complete="handleProcessingComplete"
         @error="setError"
         @back="goToStep(1)"
@@ -54,6 +57,7 @@
 </template>
 
 <script setup>
+import { onMounted } from 'vue'
 import { useAppState } from './composables/useAppState.js'
 import WorkflowStepper from './components/WorkflowStepper.vue'
 import UploadPanel from './components/UploadPanel.vue'
@@ -69,8 +73,13 @@ const {
   goToStep,
   startProcessing,
   completeProcessing,
-  setError
+  setError,
+  fetchConfig,
 } = useAppState()
+
+onMounted(() => {
+  fetchConfig()
+})
 
 function handleFileSelected(file) {
   setFile(file)

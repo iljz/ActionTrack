@@ -1,18 +1,24 @@
 """
 Flask server for video ball tracking + 9:16 crop.
 
-Usage:
-  # Local YOLO model:
-  python app/backend/server.py --model models/train2.pt --class-name ball
+Configuration is loaded from environment variables (see .env).
+CLI args still work as overrides for backward compatibility.
 
-  # Roboflow API:
-  python app/backend/server.py --api-key YOUR_KEY --model-id basketball-players-fy4c2/25
+Env vars:
+  DETECTION_MODE    - "local" or "roboflow" (required)
+  MODEL_PATH        - Path to YOLO .pt file (required when mode=local)
+  BALL_CLASS_NAME   - Class name in the YOLO model (default: "basketball")
+  ROBOFLOW_API_KEY  - Roboflow API key (required when mode=roboflow)
+  ROBOFLOW_MODEL_ID - Roboflow model ID (default: "basketball-players-fy4c2/25")
+  SERVER_HOST       - Bind host (default: "0.0.0.0")
+  SERVER_PORT       - Bind port (default: 5001)
+  LOG_LEVEL         - Logging level (default: "DEBUG")
 
 API:
   POST /process-with-stats
     - Form data: video file as 'video'
     - Form data: sport (basketball or football)
-    - Optional query params: every_n (int), min_conf (float)
+    - Optional form data: every_n (int), min_conf (float)
     - Returns: JSON with job_id, stats, detections, trajectory
 """
 
@@ -28,10 +34,16 @@ from collections import deque
 from flask import Flask, request, send_file, jsonify, g
 from flask_cors import CORS
 from werkzeug.utils import secure_filename
+from dotenv import load_dotenv
+
+# ── Load .env ─────────────────────────────────────────────────────────────────
+# Looks for .env in the same directory as server.py, then cwd
+_server_dir = os.path.dirname(os.path.abspath(__file__))
+load_dotenv(os.path.join(_server_dir, ".env"))
 
 # ── Logging setup ─────────────────────────────────────────────────────────────
 logging.basicConfig(
-    level=logging.DEBUG,
+    level=getattr(logging, os.getenv("LOG_LEVEL", "DEBUG").upper(), logging.DEBUG),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
@@ -40,13 +52,16 @@ log = logging.getLogger("balltracker")
 app = Flask(__name__)
 CORS(app)
 
-# ── Config (set via CLI args) ─────────────────────────────────────────────────
+# ── Config ────────────────────────────────────────────────────────────────────
 MODEL = None
 ROBOFLOW_CLIENT = None
 ROBOFLOW_MODEL_ID = None
-USE_ROBOFLOW = False
-BALL_CLASS_NAME = "ball"
+BALL_CLASS_NAME = os.getenv("BALL_CLASS_NAME", "basketball")
 BALL_CLASS_IDX = None
+
+# Which backends are loaded (populated at startup)
+AVAILABLE_MODES = []  # subset of ["local", "roboflow"]
+DEFAULT_MODE = None
 
 # Storage folders
 UPLOAD_FOLDER = "app/backend/storage/uploads"
@@ -247,11 +262,13 @@ def detect_ball_positions_basketball_roboflow(video_path, every_n):
     return results
 
 
-def detect_ball_positions(video_path, every_n, sport='basketball'):
-    """Dispatch to appropriate detection method based on sport."""
-    log.info("detect_ball_positions: sport=%s, roboflow=%s", sport, USE_ROBOFLOW)
+def detect_ball_positions(video_path, every_n, sport='basketball', detection_mode=None):
+    """Dispatch to appropriate detection method based on sport and detection_mode."""
+    mode = detection_mode or DEFAULT_MODE
+    use_roboflow = (mode == "roboflow")
+    log.info("detect_ball_positions: sport=%s, mode=%s", sport, mode)
     if sport == 'basketball':
-        if USE_ROBOFLOW:
+        if use_roboflow:
             return detect_ball_positions_basketball_roboflow(video_path, every_n)
         else:
             return detect_ball_positions_local(video_path, every_n)
@@ -260,7 +277,7 @@ def detect_ball_positions(video_path, every_n, sport='basketball'):
         return detect_ball_positions_football_placeholder(video_path, every_n)
     else:
         # Default to basic tracking
-        if USE_ROBOFLOW:
+        if use_roboflow:
             return detect_ball_positions_roboflow(video_path, every_n)
         else:
             return detect_ball_positions_local(video_path, every_n)
@@ -364,11 +381,11 @@ def crop_and_write(video_path, output_path, x_all):
 
 # ── Process video ─────────────────────────────────────────────────────────────
 
-def process_video(input_path, output_path, every_n, min_conf, sport='basketball'):
-    log.info("process_video: input=%s sport=%s every_n=%d min_conf=%.2f", input_path, sport, every_n, min_conf)
+def process_video(input_path, output_path, every_n, min_conf, sport='basketball', detection_mode=None):
+    log.info("process_video: input=%s sport=%s every_n=%d min_conf=%.2f mode=%s", input_path, sport, every_n, min_conf, detection_mode)
     t0 = time.time()
 
-    detections = detect_ball_positions(input_path, every_n, sport)
+    detections = detect_ball_positions(input_path, every_n, sport, detection_mode=detection_mode)
     log.debug("Raw detections: %d", len(detections))
 
     cap = cv2.VideoCapture(input_path)
@@ -511,25 +528,31 @@ def process_with_stats_endpoint():
     every_n = int(request.form.get("every_n", DEFAULT_EVERY))
     min_conf = float(request.form.get("min_conf", DEFAULT_MIN_CONF))
     sport = request.form.get("sport", "basketball")  # basketball or football
+    detection_mode = request.form.get("detection_mode", DEFAULT_MODE)
 
     # Validate sport parameter
     if sport not in ['basketball', 'football']:
         log.warning("Invalid sport parameter: %s", sport)
         return jsonify({"error": "Invalid sport. Must be 'basketball' or 'football'"}), 400
 
+    # Validate detection_mode is available
+    if detection_mode not in AVAILABLE_MODES:
+        log.warning("Requested detection_mode '%s' not available (loaded: %s)", detection_mode, AVAILABLE_MODES)
+        return jsonify({"error": f"Detection mode '{detection_mode}' is not available. Loaded: {AVAILABLE_MODES}"}), 400
+
     job_id = str(uuid.uuid4())[:8]
     input_filename = secure_filename(video_file.filename)
     input_path = os.path.join(UPLOAD_FOLDER, f"{job_id}_{input_filename}")
     output_path = os.path.join(OUTPUT_FOLDER, f"{job_id}_{input_filename}")
 
-    log.info("Job %s: saving upload %s (%s, every_n=%d, min_conf=%.2f)",
-             job_id, input_filename, sport, every_n, min_conf)
+    log.info("Job %s: saving upload %s (%s, every_n=%d, min_conf=%.2f, mode=%s)",
+             job_id, input_filename, sport, every_n, min_conf, detection_mode)
     video_file.save(input_path)
     file_size_mb = os.path.getsize(input_path) / (1024 * 1024)
     log.debug("Job %s: saved %.1f MB to %s", job_id, file_size_mb, input_path)
 
     try:
-        stats, raw_detections, trajectory = process_video(input_path, output_path, every_n, min_conf, sport)
+        stats, raw_detections, trajectory = process_video(input_path, output_path, every_n, min_conf, sport, detection_mode=detection_mode)
 
         # Store paths for later download
         JOBS[job_id] = {
@@ -630,52 +653,106 @@ def serve_output(filename):
 
 @app.route("/health", methods=["GET"])
 def health():
-    if USE_ROBOFLOW:
-        return jsonify({"status": "ok", "mode": "roboflow", "model_id": ROBOFLOW_MODEL_ID})
-    else:
-        return jsonify({"status": "ok", "mode": "local", "model": args.model, "class_name": args.class_name})
+    return jsonify({
+        "status": "ok",
+        "available_modes": AVAILABLE_MODES,
+        "default_mode": DEFAULT_MODE,
+    })
+
+
+@app.route("/config", methods=["GET"])
+def get_config():
+    """Return available detection modes so the frontend can show/lock the toggle."""
+    return jsonify({
+        "available_modes": AVAILABLE_MODES,
+        "default_mode": DEFAULT_MODE,
+    })
+
+
+# ── Model initialization ──────────────────────────────────────────────────────
+
+def init_models():
+    """
+    Load every detection backend that has valid config.
+    At least one of local or roboflow must be configured.
+    """
+    global MODEL, ROBOFLOW_CLIENT, ROBOFLOW_MODEL_ID
+    global BALL_CLASS_NAME, BALL_CLASS_IDX
+    global AVAILABLE_MODES, DEFAULT_MODE
+
+    model_path = os.getenv("MODEL_PATH", "")
+    class_name = os.getenv("BALL_CLASS_NAME", "basketball")
+    api_key = os.getenv("ROBOFLOW_API_KEY", "")
+    model_id = os.getenv("ROBOFLOW_MODEL_ID", "basketball-players-fy4c2/25")
+
+    BALL_CLASS_NAME = class_name
+    AVAILABLE_MODES = []
+
+    # ── Try loading local YOLO model ──────────────────────────────────────
+    if model_path:
+        if not os.path.isfile(model_path):
+            log.warning("MODEL_PATH set to '%s' but file not found — skipping local model", model_path)
+        else:
+            try:
+                from ultralytics import YOLO
+                log.info("Loading local YOLO model: %s", model_path)
+                MODEL = YOLO(model_path)
+
+                for idx, name in MODEL.names.items():
+                    if name.lower() == BALL_CLASS_NAME.lower():
+                        BALL_CLASS_IDX = idx
+                        break
+
+                if BALL_CLASS_IDX is None:
+                    log.warning("Class '%s' not found in model. Available: %s",
+                                BALL_CLASS_NAME, list(MODEL.names.values()))
+                else:
+                    log.info("Ball class: %s (index %d)", BALL_CLASS_NAME, BALL_CLASS_IDX)
+
+                AVAILABLE_MODES.append("local")
+            except Exception as e:
+                log.error("Failed to load local model: %s", e)
+
+    # ── Try loading Roboflow client ───────────────────────────────────────
+    if api_key:
+        try:
+            from inference_sdk import InferenceHTTPClient
+            ROBOFLOW_MODEL_ID = model_id
+            ROBOFLOW_CLIENT = InferenceHTTPClient(
+                api_url="https://serverless.roboflow.com",
+                api_key=api_key,
+            )
+            AVAILABLE_MODES.append("roboflow")
+            log.info("Roboflow client ready (model_id=%s)", ROBOFLOW_MODEL_ID)
+        except Exception as e:
+            log.error("Failed to init Roboflow client: %s", e)
+
+    # ── Validate at least one is loaded ───────────────────────────────────
+    if not AVAILABLE_MODES:
+        raise RuntimeError(
+            "No detection backend available. "
+            "Set MODEL_PATH for local YOLO and/or ROBOFLOW_API_KEY for cloud inference in your .env"
+        )
+
+    # Default to whichever is available (prefer local if both)
+    DEFAULT_MODE = AVAILABLE_MODES[0]
+    log.info("Available detection modes: %s (default: %s)", AVAILABLE_MODES, DEFAULT_MODE)
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Video processing server")
-    parser.add_argument("--model", type=str, help="Path to local YOLO .pt model")
-    parser.add_argument("--class-name", type=str, default="basketball", help="Ball class name (for local model)")
-    parser.add_argument("--api-key", type=str, help="Roboflow API key")
-    parser.add_argument("--model-id", type=str, default="basketball-players-fy4c2/25", help="Roboflow model ID")
-    parser.add_argument("--port", type=int, default=5001, help="Server port")
-    parser.add_argument("--host", type=str, default="0.0.0.0", help="Server host")
+    parser = argparse.ArgumentParser(
+        description="Video processing server. Config is read from env vars / .env."
+    )
+    parser.add_argument("--port", type=int, help="Server port")
+    parser.add_argument("--host", type=str, help="Server host")
     args = parser.parse_args()
 
-    if args.api_key:
-        # Use Roboflow API
-        from inference_sdk import InferenceHTTPClient
-        USE_ROBOFLOW = True
-        ROBOFLOW_MODEL_ID = args.model_id
-        ROBOFLOW_CLIENT = InferenceHTTPClient(
-            api_url="https://serverless.roboflow.com",
-            api_key=args.api_key
-        )
-        print(f"Using Roboflow API: {ROBOFLOW_MODEL_ID}")
-    elif args.model:
-        # Use local YOLO model
-        from ultralytics import YOLO
-        print(f"Loading local model: {args.model}")
-        MODEL = YOLO(args.model)
+    init_models()
 
-        BALL_CLASS_NAME = args.class_name
-        for idx, name in MODEL.names.items():
-            if name.lower() == BALL_CLASS_NAME.lower():
-                BALL_CLASS_IDX = idx
-                break
+    host = args.host or os.getenv("SERVER_HOST", "0.0.0.0")
+    port = args.port or int(os.getenv("SERVER_PORT", "5001"))
 
-        if BALL_CLASS_IDX is None:
-            print(f"Warning: class '{BALL_CLASS_NAME}' not found. Available: {list(MODEL.names.values())}")
-        else:
-            print(f"Ball class: {BALL_CLASS_NAME} (index {BALL_CLASS_IDX})")
-    else:
-        parser.error("Must provide either --model (local) or --api-key (Roboflow)")
-
-    print(f"Starting server on {args.host}:{args.port}")
-    app.run(host=args.host, port=args.port, debug=True)
+    log.info("Starting server on %s:%d", host, port)
+    app.run(host=host, port=port, debug=True)

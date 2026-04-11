@@ -4,6 +4,35 @@
 
     <div class="settings-form">
       <div class="setting-group">
+        <label class="setting-label">Detection Model</label>
+        <p class="setting-description">
+          {{ availableModes.length === 2
+            ? 'Choose between the local YOLO model or the Roboflow cloud API.'
+            : singleModeLabel }}
+        </p>
+        <div class="sport-toggle">
+          <button
+            class="sport-button"
+            :class="{ active: detectionMode === 'local', locked: !availableModes.includes('local') }"
+            :disabled="!availableModes.includes('local')"
+            @click="handleModeChange('local')"
+          >
+            <span>Local Model</span>
+            <span v-if="!availableModes.includes('local')" class="lock-badge">not loaded</span>
+          </button>
+          <button
+            class="sport-button"
+            :class="{ active: detectionMode === 'roboflow', locked: !availableModes.includes('roboflow') }"
+            :disabled="!availableModes.includes('roboflow')"
+            @click="handleModeChange('roboflow')"
+          >
+            <span>Roboflow API</span>
+            <span v-if="!availableModes.includes('roboflow')" class="lock-badge">not loaded</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="setting-group">
         <label class="setting-label">Sport</label>
         <p class="setting-description">
           Select the sport for optimized tracking algorithms.
@@ -75,6 +104,7 @@
 </template>
 
 <script setup>
+import { computed } from 'vue'
 import IconBasketball from './icons/IconBasketball.vue'
 import IconFootball from './icons/IconFootball.vue'
 
@@ -90,10 +120,32 @@ const props = defineProps({
   minConf: {
     type: Number,
     required: true
+  },
+  detectionMode: {
+    type: String,
+    default: null
+  },
+  availableModes: {
+    type: Array,
+    default: () => []
   }
 })
 
 const emit = defineEmits(['update', 'process'])
+
+const singleModeLabel = computed(() => {
+  if (props.availableModes.length === 1) {
+    const mode = props.availableModes[0]
+    return mode === 'local'
+      ? 'Only the local YOLO model is loaded. Set ROBOFLOW_API_KEY to enable cloud inference.'
+      : 'Only the Roboflow cloud API is loaded. Set MODEL_PATH to enable local inference.'
+  }
+  return ''
+})
+
+function handleModeChange(mode) {
+  emit('update', { detectionMode: mode })
+}
 
 function handleSportChange(newSport) {
   emit('update', { sport: newSport })
@@ -215,6 +267,22 @@ function handleProcess() {
   background: #00e5ff;
   border-color: #00e5ff;
   box-shadow: 0 0 20px rgba(0, 229, 255, 0.3);
+}
+
+.sport-button.locked {
+  opacity: 0.35;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.lock-badge {
+  font-size: 0.65rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #888;
+  background: rgba(255, 255, 255, 0.08);
+  padding: 0.15rem 0.4rem;
+  border-radius: 4px;
 }
 
 .sport-icon {
