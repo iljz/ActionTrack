@@ -2,3 +2,5 @@
 
 basketball_test/videos/
 .vscode/
+.vscode
+*.mp4

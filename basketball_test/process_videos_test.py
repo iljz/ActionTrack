@@ -1,19 +1,35 @@
 """
 process_videos.py
-Runs Roboflow ball detection + 9:16 crop pipeline over all videos in the videos/ directory.
-Outputs go to videos_output/ with the same filename.
+Runs ball detection + 9:16 crop pipeline over all videos in the videos/ directory.
+
+Usage:
+  python process_videos_test.py                           # Use Roboflow API
+  python process_videos_test.py --model models/train2.pt  # Use local YOLO model
+  python process_videos_test.py --model models/train2.pt --class-name ball --every 5
 """
 
 import os
 import re
 import cv2
+import json
+import argparse
 import numpy as np
+<<<<<<< Updated upstream
 from inference_sdk import InferenceHTTPClient
 import math
 from collections import deque
 
 VIDEOS_DIR   = "videos"
 OUTPUT_DIR   = "videos_output"
+=======
+from datetime import datetime
+
+# ── Defaults ──────────────────────────────────────────────────────────────────
+VIDEOS_DIR   = "basketball_test/videos"
+OUTPUT_DIR   = "basketball_test/videos_output"
+
+# Roboflow API settings (only used if no --model flag)
+>>>>>>> Stashed changes
 API_KEY      = "aSxe7QWWLrascC5kqox2"
 MODEL_ID     = "basketball-players-fy4c2/25"
 TEMP_FRAME   = "_temp_frame.jpg"
@@ -23,8 +39,11 @@ MAX_PIXELS_PER_FRAME = 80    # Max Euclidean distance the ball can move in 1 fra
 MOMENTUM_WEIGHT      = 0.8    # How strongly to favor the ball's expected trajectory
 VELOCITY_HISTORY_K = 4  # Track the average velocity over the last 4 successful frames
 
+<<<<<<< Updated upstream
 INFERENCE_EVERY_N_FRAMES = 1
 
+=======
+>>>>>>> Stashed changes
 # Detection filtering
 MIN_CONFIDENCE    = 0.50
 OUTLIER_MAX_JUMP  = 120
@@ -32,8 +51,19 @@ ANCHOR_MEDIAN_WIN = 5
 TRACK_SMOOTH_PASS = 2
 MAX_STEP          = 42.0
 
+# Will be set from args
+INFERENCE_EVERY_N_FRAMES = 3
+LOCAL_MODEL_PATH = None
+BALL_CLASS_NAME  = "basketball"
 
+<<<<<<< Updated upstream
 def detect_ball_positions(video_path, client, debug_output_path="videos_output/debug_raw_tracking.mp4"):
+=======
+
+def detect_ball_positions_roboflow(video_path, client):
+    """Run Roboflow inference every INFERENCE_EVERY_N_FRAMES frames."""
+    from inference_sdk import InferenceHTTPClient
+>>>>>>> Stashed changes
     cap = cv2.VideoCapture(video_path)
     
     fps = cap.get(cv2.CAP_PROP_FPS)
@@ -142,6 +172,69 @@ def detect_ball_positions(video_path, client, debug_output_path="videos_output/d
     return results
 
 
+<<<<<<< Updated upstream
+=======
+def detect_ball_positions_local(video_path, model):
+    """Run local YOLO model every INFERENCE_EVERY_N_FRAMES frames."""
+    cap = cv2.VideoCapture(video_path)
+    frame_idx = 0
+    results = {}
+
+    # Get class index for ball
+    class_names = model.names
+    ball_class_idx = None
+    for idx, name in class_names.items():
+        if name.lower() == BALL_CLASS_NAME.lower():
+            ball_class_idx = idx
+            break
+
+    if ball_class_idx is None:
+        print(f"  Warning: class '{BALL_CLASS_NAME}' not found in model. Available: {list(class_names.values())}")
+        cap.release()
+        return results
+
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+
+        if frame_idx % INFERENCE_EVERY_N_FRAMES == 0:
+            preds = model(frame, verbose=False)[0]
+            boxes = preds.boxes
+
+            ball_detections = []
+            for i in range(len(boxes)):
+                cls = int(boxes.cls[i])
+                if cls == ball_class_idx:
+                    conf = float(boxes.conf[i])
+                    x1, y1, x2, y2 = boxes.xyxy[i].cpu().numpy()
+                    cx = (x1 + x2) / 2
+                    ball_detections.append((cx, conf))
+
+            if ball_detections:
+                best = max(ball_detections, key=lambda p: p[1])
+                results[frame_idx] = best
+                print(f"  frame {frame_idx}: x={best[0]:.1f} conf={best[1]:.3f}")
+            else:
+                print(f"  frame {frame_idx}: no ball")
+
+        frame_idx += 1
+
+    cap.release()
+    return results
+
+
+def detect_ball_positions(video_path, client_or_model):
+    """Dispatch to local or Roboflow detection based on config."""
+    if LOCAL_MODEL_PATH:
+        return detect_ball_positions_local(video_path, client_or_model)
+    else:
+        return detect_ball_positions_roboflow(video_path, client_or_model)
+
+
+# ── Filtering & smoothing (from crop_916_from_ball.py) ───────────────────────
+
+>>>>>>> Stashed changes
 def filter_low_confidence(detections, min_conf):
     return {f: x for f, (x, c) in detections.items() if c >= min_conf}
 
@@ -229,7 +322,15 @@ def crop_and_write(video_path, output_path, x_all):
 def main():
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-    client = InferenceHTTPClient(api_url="https://serverless.roboflow.com", api_key=API_KEY)
+    # Load model or API client
+    if LOCAL_MODEL_PATH:
+        from ultralytics import YOLO
+        print(f"Using local model: {LOCAL_MODEL_PATH}")
+        client_or_model = YOLO(LOCAL_MODEL_PATH)
+    else:
+        from inference_sdk import InferenceHTTPClient
+        print(f"Using Roboflow API: {MODEL_ID}")
+        client_or_model = InferenceHTTPClient(api_url="https://serverless.roboflow.com", api_key=API_KEY)
 
     video_files = sorted([
         f for f in os.listdir(VIDEOS_DIR)
@@ -238,25 +339,53 @@ def main():
 
     print(f"Found {len(video_files)} videos.\n")
 
+    # Statistics collection
+    all_stats = {
+        "run_timestamp": datetime.now().isoformat(),
+        "config": {
+            "model": LOCAL_MODEL_PATH or f"roboflow:{MODEL_ID}",
+            "ball_class": BALL_CLASS_NAME,
+            "inference_every_n": INFERENCE_EVERY_N_FRAMES,
+            "min_confidence": MIN_CONFIDENCE,
+        },
+        "videos": []
+    }
+
     for filename in video_files:
         video_path  = os.path.join(VIDEOS_DIR, filename)
         output_path = os.path.join(OUTPUT_DIR, filename)
 
         print(f"=== Processing: {filename} ===")
 
+<<<<<<< Updated upstream
         # detect ball
         detections = detect_ball_positions(video_path, client)
+=======
+        # Step 1: detect ball
+        detections = detect_ball_positions(video_path, client_or_model)
+>>>>>>> Stashed changes
 
         # filter + smooth
         cap = cv2.VideoCapture(video_path)
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        fps = cap.get(cv2.CAP_PROP_FPS)
         fw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         fh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         cap.release()
         cw = int(round(fh * 9 / 16))
 
+        # Compute stats before filtering
+        frames_sampled = total_frames // INFERENCE_EVERY_N_FRAMES + 1
+        raw_detections = len(detections)
+        raw_confidences = [c for (x, c) in detections.values()]
+        raw_x_positions = [x for (x, c) in detections.values()]
+
         frame_to_x = filter_low_confidence(detections, MIN_CONFIDENCE)
+        after_conf_filter = len(frame_to_x)
+
         frame_to_x = reject_outliers(frame_to_x, OUTLIER_MAX_JUMP)
+        after_outlier_filter = len(frame_to_x)
+
         frame_to_x = median_smooth_anchors(frame_to_x, ANCHOR_MEDIAN_WIN)
 
         if not frame_to_x:
@@ -268,15 +397,94 @@ def main():
         x_all = limit_step_size(x_all, MAX_STEP)
         x_all = np.clip(x_all, cw / 2, fw - cw / 2)
 
+<<<<<<< Updated upstream
         # crop and save
+=======
+        # Collect video stats
+        video_stats = {
+            "filename": filename,
+            "total_frames": total_frames,
+            "fps": fps,
+            "resolution": f"{fw}x{fh}",
+            "crop_width": cw,
+            "frames_sampled": frames_sampled,
+            "detections": {
+                "raw_count": raw_detections,
+                "after_confidence_filter": after_conf_filter,
+                "after_outlier_filter": after_outlier_filter,
+                "detection_rate": round(raw_detections / frames_sampled * 100, 1) if frames_sampled > 0 else 0,
+                "usable_rate": round(after_outlier_filter / frames_sampled * 100, 1) if frames_sampled > 0 else 0,
+            },
+            "confidence": {
+                "min": round(min(raw_confidences), 3) if raw_confidences else None,
+                "max": round(max(raw_confidences), 3) if raw_confidences else None,
+                "mean": round(sum(raw_confidences) / len(raw_confidences), 3) if raw_confidences else None,
+            },
+            "x_position": {
+                "min": round(min(raw_x_positions), 1) if raw_x_positions else None,
+                "max": round(max(raw_x_positions), 1) if raw_x_positions else None,
+                "mean": round(sum(raw_x_positions) / len(raw_x_positions), 1) if raw_x_positions else None,
+                "range": round(max(raw_x_positions) - min(raw_x_positions), 1) if raw_x_positions else None,
+            },
+            "raw_detections": [
+                {"frame": f, "x": round(x, 1), "conf": round(c, 3)}
+                for f, (x, c) in sorted(detections.items())
+            ]
+        }
+        all_stats["videos"].append(video_stats)
+
+        # Print summary
+        print(f"  Detection rate: {video_stats['detections']['detection_rate']}% ({raw_detections}/{frames_sampled} sampled frames)")
+        print(f"  Usable after filtering: {video_stats['detections']['usable_rate']}% ({after_outlier_filter}/{frames_sampled})")
+        if raw_confidences:
+            print(f"  Confidence: min={video_stats['confidence']['min']}, max={video_stats['confidence']['max']}, mean={video_stats['confidence']['mean']}")
+
+        # Step 3: crop and save
+>>>>>>> Stashed changes
         crop_and_write(video_path, output_path, x_all)
         print(f"  Saved -> {output_path}\n")
+
+    # Save stats to JSON
+    stats_path = os.path.join(OUTPUT_DIR, "stats.json")
+    with open(stats_path, "w") as f:
+        json.dump(all_stats, f, indent=2)
+    print(f"Stats saved to: {stats_path}")
+
+    # Print overall summary
+    total_sampled = sum(v["frames_sampled"] for v in all_stats["videos"])
+    total_detected = sum(v["detections"]["raw_count"] for v in all_stats["videos"])
+    total_usable = sum(v["detections"]["after_outlier_filter"] for v in all_stats["videos"])
+    print(f"\n=== Overall Summary ===")
+    print(f"Videos processed: {len(video_files)}")
+    print(f"Total frames sampled: {total_sampled}")
+    print(f"Overall detection rate: {round(total_detected / total_sampled * 100, 1) if total_sampled else 0}%")
+    print(f"Overall usable rate: {round(total_usable / total_sampled * 100, 1) if total_sampled else 0}%")
 
     if os.path.exists(TEMP_FRAME):
         os.remove(TEMP_FRAME)
 
-    print("All done.")
+    print("\nAll done.")
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Ball tracking + 9:16 crop for videos")
+    parser.add_argument("--model", type=str, default=None,
+                        help="Path to local YOLO .pt model (omit to use Roboflow API)")
+    parser.add_argument("--class-name", type=str, default="ball",
+                        help="Ball class name in local model (default: basketball)")
+    parser.add_argument("--every", type=int, default=3,
+                        help="Run inference every N frames (default: 3)")
+    parser.add_argument("--input", type=str, default=VIDEOS_DIR,
+                        help=f"Input videos directory (default: {VIDEOS_DIR})")
+    parser.add_argument("--output", type=str, default=OUTPUT_DIR,
+                        help=f"Output directory (default: {OUTPUT_DIR})")
+    args = parser.parse_args()
+
+    # Set globals from args
+    LOCAL_MODEL_PATH = args.model
+    BALL_CLASS_NAME = args.class_name
+    INFERENCE_EVERY_N_FRAMES = args.every
+    VIDEOS_DIR = args.input
+    OUTPUT_DIR = args.output
+
     main()
