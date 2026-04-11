@@ -1,0 +1,8 @@
+# Ignore all video files but keep the folder structure
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.webm
+_temp_frame.jpg
+!.gitignore

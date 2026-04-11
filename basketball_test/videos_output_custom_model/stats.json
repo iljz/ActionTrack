@@ -1,0 +1,30 @@
+{
+  "run_timestamp": "2026-04-10T21:53:03.134116",
+  "config": {
+    "model": "models/train2.pt",
+    "ball_class": "ball",
+    "inference_every_n": 3,
+    "min_confidence": 0.5
+  },
+  "videos": [
+    {
+      "filename": "basketball_20251216_Shot_dunk_made_gam1edfc08d88_Harvey_School_vs_Oakwood_Friends_School.mp4",
+      "total_frames": 250,
+      "fps": 25.0,
+      "resolution": "1920x1080",
+      "crop_width": 608,
+      "frames_sampled": 84,
+      "detections": {
+        "raw_count": 2,
+        "after_confidence_filter": 0,
+        "after_outlier_filter": 0,
+        "detection_rate": 2.4,
+        "usable_rate": 0.0
+      },
+      "confidence": {
+        "min": 0.301,
+        "max": 0.492,
+        "mean": 0.396
+      },
+      "x_position": {
+        "min": 
