@@ -30,7 +30,7 @@ import logging
 import cv2
 import numpy as np
 import math
-from collections import deque
+from collections import deque, Counter
 from flask import Flask, request, send_file, jsonify, g
 from flask_cors import CORS
 from werkzeug.utils import secure_filename
@@ -106,6 +106,61 @@ def log_request_end(response):
     log.info("← %s %s → %s (%.0fms)", request.method, request.path, response.status_code, elapsed)
     return response
 
+def classify_frame_by_color(frame):
+    """Checks HSV color space to determine if a frame is football or basketball."""
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    
+    # Green turf (Football)
+    lower_green = np.array([35, 40, 40])
+    upper_green = np.array([85, 255, 255])
+    
+    # Brown/Orange wood (Basketball)
+    lower_wood = np.array([10, 50, 50])
+    upper_wood = np.array([25, 255, 255])
+    
+    green_mask = cv2.inRange(hsv, lower_green, upper_green)
+    wood_mask = cv2.inRange(hsv, lower_wood, upper_wood)
+    
+    green_pixels = cv2.countNonZero(green_mask)
+    wood_pixels = cv2.countNonZero(wood_mask)
+    
+    if green_pixels > wood_pixels:
+        return 'football'
+    elif wood_pixels > green_pixels:
+        return 'basketball'
+    else:
+        return 'unknown'
+    
+# Sport classification
+
+def classify_video_sport(video_path, num_samples=5):
+    """Samples frames from a video and returns the majority vote sport."""
+    cap = cv2.VideoCapture(video_path)
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    
+    if total_frames == 0:
+        return 'basketball' # Safe fallback
+
+    step = total_frames // (num_samples + 1)
+    frame_indices = [step * i for i in range(1, num_samples + 1)]
+    predictions = []
+
+    for frame_idx in frame_indices:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
+        ret, frame = cap.read()
+        if not ret:
+            continue
+        predictions.append(classify_frame_by_color(frame))
+
+    cap.release()
+
+    # Filter out unknowns and take majority vote
+    valid_preds = [p for p in predictions if p in ['football', 'basketball']]
+    if valid_preds:
+        vote_counts = Counter(valid_preds)
+        return vote_counts.most_common(1)[0][0]
+        
+    return 'basketball' # Safe fallback
 
 # ── Detection ─────────────────────────────────────────────────────────────────
 
@@ -545,9 +600,22 @@ def process_with_stats_endpoint():
     input_path = os.path.join(UPLOAD_FOLDER, f"{job_id}_{input_filename}")
     output_path = os.path.join(OUTPUT_FOLDER, f"{job_id}_{input_filename}")
 
-    log.info("Job %s: saving upload %s (%s, every_n=%d, min_conf=%.2f, mode=%s)",
-             job_id, input_filename, sport, every_n, min_conf, detection_mode)
+    log.info("Job %s: saving upload %s (requested sport=%s, every_n=%d, min_conf=%.2f)",
+             job_id, input_filename, sport, every_n, min_conf)
     video_file.save(input_path)
+    
+    # --- NEW: Auto-Classify the Sport ---
+    if sport == "auto":
+        log.info("Job %s: Auto-classifying sport...", job_id)
+        sport = classify_video_sport(input_path)
+        log.info("Job %s: Classified as %s", job_id, sport.upper())
+    # ------------------------------------
+
+    # Validate sport parameter
+    if sport not in ['basketball', 'football']:
+        log.warning("Invalid sport parameter: %s", sport)
+        return jsonify({"error": "Invalid sport. Must be 'basketball' or 'football'"}), 400
+
     file_size_mb = os.path.getsize(input_path) / (1024 * 1024)
     log.debug("Job %s: saved %.1f MB to %s", job_id, file_size_mb, input_path)
 
