@@ -1,0 +1,200 @@
+frame 0: no ball
+frame 1: ball center=(1419.0, 470.5) conf=0.765
+frame 2: ball center=(1412.5, 466.0) conf=0.583
+frame 3: ball center=(1406.0, 460.0) conf=0.721
+frame 4: ball center=(1393.5, 457.5) conf=0.409
+frame 5: no ball
+frame 6: no ball
+frame 7: ball center=(1345.5, 478.5) conf=0.679
+frame 8: ball center=(1331.5, 490.5) conf=0.846
+frame 9: ball center=(1318.0, 501.0) conf=0.840
+frame 10: ball center=(1304.5, 514.5) conf=0.838
+frame 11: ball center=(1296.0, 507.5) conf=0.855
+frame 12: ball center=(1292.0, 490.0) conf=0.847
+frame 13: ball center=(1286.5, 473.0) conf=0.813
+frame 14: ball center=(1282.0, 459.0) conf=0.874
+frame 15: ball center=(1276.5, 446.0) conf=0.840
+frame 16: ball center=(1270.5, 435.5) conf=0.823
+frame 17: ball center=(1263.0, 426.0) conf=0.748
+frame 18: ball center=(1259.5, 418.5) conf=0.796
+frame 19: ball center=(1255.0, 412.0) conf=0.817
+frame 20: ball center=(1248.0, 406.5) conf=0.818
+frame 21: ball center=(1249.0, 405.0) conf=0.787
+frame 22: ball center=(1249.5, 403.5) conf=0.731
+frame 23: ball center=(1250.5, 405.0) conf=0.608
+frame 24: ball center=(1251.0, 407.0) conf=0.580
+frame 25: ball center=(1246.0, 410.0) conf=0.698
+frame 26: ball center=(1248.5, 416.5) conf=0.544
+frame 27: ball center=(1246.0, 420.5) conf=0.740
+frame 28: ball center=(1243.5, 418.0) conf=0.662
+frame 29: ball center=(482.5, 691.0) conf=0.728
+frame 30: ball center=(1228.5, 396.0) conf=0.742
+frame 31: ball center=(1228.0, 381.5) conf=0.426
+frame 32: no ball
+frame 33: ball center=(948.0, 544.0) conf=0.502
+frame 34: ball center=(1236.0, 338.5) conf=0.842
+frame 35: ball center=(1236.0, 333.0) conf=0.413
+frame 36: no ball
+frame 37: no ball
+frame 38: no ball
+frame 39: no ball
+frame 40: no ball
+frame 41: no ball
+frame 42: ball center=(1263.0, 339.0) conf=0.584
+frame 43: no ball
+frame 44: ball center=(1262.5, 361.5) conf=0.605
+frame 45: no ball
+frame 46: no ball
+frame 47: no ball
+frame 48: ball center=(1273.0, 414.0) conf=0.401
+frame 49: no ball
+frame 50: ball center=(1285.5, 407.0) conf=0.768
+frame 51: ball center=(1285.5, 403.5) conf=0.466
+frame 52: no ball
+frame 53: ball center=(1294.5, 401.0) conf=0.547
+frame 54: ball center=(1299.5, 403.0) conf=0.667
+frame 55: ball center=(1301.5, 406.5) conf=0.526
+frame 56: ball center=(1303.5, 411.5) conf=0.517
+frame 57: ball center=(1304.0, 415.0) conf=0.722
+frame 58: ball center=(1307.0, 424.0) conf=0.829
+frame 59: ball center=(1312.0, 433.5) conf=0.838
+frame 60: ball center=(1315.0, 443.5) conf=0.781
+frame 61: ball center=(1315.0, 462.5) conf=0.839
+frame 62: ball center=(1317.5, 479.5) conf=0.812
+frame 63: ball center=(1318.5, 496.0) conf=0.871
+frame 64: ball center=(1319.0, 519.0) conf=0.873
+frame 65: ball center=(1319.0, 543.0) conf=0.745
+frame 66: ball center=(1319.0, 553.5) conf=0.617
+frame 67: ball center=(1319.5, 551.0) conf=0.616
+frame 68: no ball
+frame 69: no ball
+frame 70: no ball
+frame 71: no ball
+frame 72: no ball
+frame 73: no ball
+frame 74: no ball
+frame 75: no ball
+frame 76: no ball
+frame 77: no ball
+frame 78: no ball
+frame 79: no ball
+frame 80: ball center=(616.5, 589.0) conf=0.407
+frame 81: no ball
+frame 82: no ball
+frame 83: no ball
+frame 84: no ball
+frame 85: no ball
+frame 86: no ball
+frame 87: ball center=(1160.5, 626.0) conf=0.582
+frame 88: no ball
+frame 89: ball center=(1030.0, 565.5) conf=0.718
+frame 90: ball center=(1004.5, 560.0) conf=0.585
+frame 91: ball center=(993.5, 550.0) conf=0.674
+frame 92: ball center=(978.0, 545.0) conf=0.823
+frame 93: ball center=(961.0, 548.0) conf=0.762
+frame 94: ball center=(941.0, 554.5) conf=0.838
+frame 95: ball center=(906.5, 555.5) conf=0.804
+frame 96: ball center=(892.5, 545.5) conf=0.738
+frame 97: ball center=(874.0, 518.5) conf=0.858
+frame 98: ball center=(863.0, 481.0) conf=0.527
+frame 99: ball center=(851.0, 445.5) conf=0.840
+frame 100: ball center=(847.5, 409.5) conf=0.848
+frame 101: ball center=(840.0, 380.0) conf=0.848
+frame 102: ball center=(833.0, 353.5) conf=0.831
+frame 103: ball center=(828.0, 336.5) conf=0.792
+frame 104: ball center=(821.0, 312.0) conf=0.707
+frame 105: ball center=(815.0, 299.5) conf=0.868
+frame 106: ball center=(811.5, 285.5) conf=0.856
+frame 107: ball center=(806.0, 278.5) conf=0.791
+frame 108: ball center=(800.0, 275.5) conf=0.595
+frame 109: no ball
+frame 110: ball center=(783.0, 282.5) conf=0.863
+frame 111: no ball
+frame 112: ball center=(778.0, 327.0) conf=0.434
+frame 113: no ball
+frame 114: ball center=(782.0, 351.5) conf=0.763
+frame 115: no ball
+frame 116: ball center=(1486.0, 534.5) conf=0.463
+frame 117: ball center=(783.0, 404.0) conf=0.626
+frame 118: no ball
+frame 119: no ball
+frame 120: no ball
+frame 121: no ball
+frame 122: no ball
+frame 123: no ball
+frame 124: no ball
+frame 125: no ball
+frame 126: ball center=(790.5, 648.0) conf=0.688
+frame 127: no ball
+frame 128: no ball
+frame 129: no ball
+frame 130: no ball
+frame 131: no ball
+frame 132: no ball
+frame 133: no ball
+frame 134: no ball
+frame 135: no ball
+frame 136: no ball
+frame 137: no ball
+frame 138: no ball
+frame 139: no ball
+frame 140: no ball
+frame 141: no ball
+frame 142: no ball
+frame 143: no ball
+frame 144: no ball
+frame 145: no ball
+frame 146: no ball
+frame 147: ball center=(761.0, 528.0) conf=0.752
+frame 148: ball center=(758.5, 525.0) conf=0.785
+frame 149: ball center=(755.5, 522.0) conf=0.826
+frame 150: ball center=(753.5, 521.5) conf=0.850
+frame 151: ball center=(751.0, 525.0) conf=0.826
+frame 152: ball center=(748.0, 530.5) conf=0.853
+frame 153: no ball
+frame 154: ball center=(748.5, 556.5) conf=0.798
+frame 155: ball center=(755.0, 576.5) conf=0.828
+frame 156: ball center=(759.0, 598.5) conf=0.823
+frame 157: ball center=(759.5, 621.5) conf=0.862
+frame 158: ball center=(759.5, 634.5) conf=0.874
+frame 159: ball center=(757.5, 614.0) conf=0.849
+frame 160: ball center=(757.0, 590.5) conf=0.870
+frame 161: ball center=(754.0, 574.0) conf=0.867
+frame 162: ball center=(753.5, 558.0) conf=0.893
+frame 163: ball center=(751.0, 543.0) conf=0.855
+frame 164: ball center=(752.0, 531.5) conf=0.877
+frame 165: ball center=(751.5, 525.0) conf=0.878
+frame 166: ball center=(750.0, 515.5) conf=0.881
+frame 167: ball center=(748.0, 506.5) conf=0.842
+frame 168: ball center=(746.5, 502.0) conf=0.854
+frame 169: ball center=(746.0, 500.0) conf=0.825
+frame 170: ball center=(746.5, 497.5) conf=0.642
+frame 171: ball center=(746.0, 498.0) conf=0.692
+frame 172: ball center=(742.0, 499.5) conf=0.751
+frame 173: ball center=(741.0, 502.5) conf=0.687
+frame 174: ball center=(739.0, 508.0) conf=0.794
+frame 175: ball center=(738.0, 513.5) conf=0.823
+frame 176: ball center=(737.5, 526.0) conf=0.564
+frame 177: ball center=(737.0, 532.5) conf=0.818
+frame 178: no ball
+frame 179: ball center=(733.5, 559.0) conf=0.848
+frame 180: ball center=(733.5, 575.0) conf=0.842
+frame 181: ball center=(733.0, 593.0) conf=0.825
+frame 182: ball center=(732.5, 614.0) conf=0.805
+frame 183: ball center=(732.5, 602.0) conf=0.842
+frame 184: ball center=(732.5, 586.5) conf=0.858
+frame 185: ball center=(732.5, 574.0) conf=0.854
+frame 186: ball center=(732.0, 560.0) conf=0.853
+frame 187: no ball
+frame 188: ball center=(735.0, 541.5) conf=0.698
+frame 189: ball center=(733.5, 534.5) conf=0.875
+frame 190: ball center=(733.5, 530.0) conf=0.867
+frame 191: ball center=(734.0, 528.0) conf=0.879
+frame 192: ball center=(734.5, 527.5) conf=0.879
+frame 193: ball center=(735.0, 527.0) conf=0.881
+frame 194: ball center=(733.0, 537.5) conf=0.870
+frame 195: ball center=(727.0, 559.5) conf=0.854
+frame 196: ball center=(720.5, 581.5) conf=0.861
+frame 197: ball center=(717.5, 606.5) conf=0.838
+frame 198: ball center=(712.0, 589.5) conf=0.857
+frame 199: ball center=(708.0, 570.0) conf=0.862
